@@ -26,6 +26,9 @@ pub(super) fn draw_strip_silence(painter: &egui::Painter, s: &Session, tl: Rect,
     }
 }
 
+const MIN_BAR_SPACING: f32 = 6.0;
+const MAX_BAR_LINES: usize = 600;
+
 /// Grid positions computed once for the current viewport and shared by all visible lanes.
 #[derive(Default)]
 pub(super) struct GridLines {
@@ -42,14 +45,16 @@ impl GridLines {
         // Bar lines always; grid lines when enabled and dense enough.
         let bar = GridValue::Note { value: NoteValue::Bar, dotted: false, triplet: false };
         let bar_px = bar.step_samples(view.start, sr, &s.tempo, s.frame_rate) as f64 / s.edit.zoom.samples_per_px;
-        if bar_px > 6.0 {
-            lines.bars = bar.lines(view.start, view.end, sr, &s.tempo, s.frame_rate, 600).into_iter().map(|at| x_of(s, tl, at)).collect();
+        if bar_px > f64::from(MIN_BAR_SPACING) {
+            lines.bars = bar.lines(view.start, view.end, sr, &s.tempo, s.frame_rate, MAX_BAR_LINES).into_iter().map(|at| x_of(s, tl, at)).collect();
         }
         if s.edit.grid_lines {
             let step_px = s.edit.grid.step_samples(view.start, sr, &s.tempo, s.frame_rate) as f64 / s.edit.zoom.samples_per_px;
             if s.edit.grid_clips_markers || step_px > 7.0 {
                 let visible_columns = tl.width().ceil().clamp(1.0, 16_384.0) as usize;
                 lines.grid = s.grid_lines(view.start, view.end, visible_columns).into_iter().map(|at| x_of(s, tl, at)).collect();
+            } else if bar_px <= f64::from(MIN_BAR_SPACING) {
+                lines.bars = wide_bar_guides(s, tl, view, bar_px);
             }
         }
         lines
@@ -65,6 +70,31 @@ impl GridLines {
             }
         }
     }
+}
+
+/// At wide zoom, keep a sparse set of real bar boundaries as guides.
+fn wide_bar_guides(s: &Session, tl: Rect, view: Range, bar_px: f64) -> Vec<f32> {
+    let sr = s.sample_rate;
+    let first = s.tempo.bar_beat_at(view.start, sr).bar;
+    let last = s.tempo.bar_beat_at(view.end, sr).bar;
+    let by_count = (last - first).max(0) / MAX_BAR_LINES as i64 + 1;
+    let by_spacing = (f64::from(MIN_BAR_SPACING) / bar_px.max(f64::EPSILON)) as u64 + 1;
+    let every = by_spacing.max(by_count as u64).next_power_of_two() as i64;
+    // Phase the stride from bar one so scrolling through a constant tempo does not shift the guides.
+    let first = first.saturating_add((1 - first).rem_euclid(every));
+    let mut guides = Vec::new();
+    for bar in std::iter::successors(Some(first), |bar| bar.checked_add(every)).take(MAX_BAR_LINES) {
+        let at = s.tempo.samples_at_bar_beat(soundcraft_time::BarBeat { bar, beat: 1, tick: 0 }, sr);
+        if at > view.end {
+            break;
+        }
+        let x = x_of(s, tl, at);
+        // A tempo or meter change can make the chosen stride tighter later in the viewport.
+        if at >= view.start && guides.last().is_none_or(|previous| x - previous > MIN_BAR_SPACING) {
+            guides.push(x);
+        }
+    }
+    guides
 }
 
 /// Whether clips show their name (View › Clip › Name) in a lane tall enough to carry it.

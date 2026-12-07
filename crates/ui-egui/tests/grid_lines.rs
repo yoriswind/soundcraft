@@ -117,6 +117,83 @@ fn line_on_track(out: &FullOutput, app: &SoundApp, track: TrackId, at: i64) -> b
     })
 }
 
+/// A synthetic 48 kHz, 120 BPM session keeps visible guides as the ordinary grid becomes too dense.
+#[test]
+fn wide_zoom_keeps_bar_guides_without_changing_snap_or_rulers() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    s.sample_rate = soundcraft_time::SampleRate::HZ_48000;
+    s.tempo.set_tempo(0, 120.0).unwrap();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Grid test"));
+    let mut app = SoundApp::new(engine, None, Services::default());
+    let ctx = egui::Context::default();
+    soundcraft_ui_egui::framework::install_headless(&ctx);
+    app.run("view.grid", json!({"format": "bars_beats", "value": "1/4", "follow_main": false, "lines": true})).unwrap();
+    app.run("view.ruler", json!({"ruler": "bars_beats", "visible": true})).unwrap();
+
+    for (zoom, visible, suppressed) in
+        [(3_000.0, 24_000, None), (8_000.0, 96_000, Some(24_000)), (16_000.0, 192_000, Some(96_000)), (1_000_000.0, 6_144_000, Some(96_000))]
+    {
+        app.run("view.zoom_set", json!({"samples_per_px": zoom})).unwrap();
+        app.run("view.scroll", json!({"to": 0})).unwrap();
+        frame(&ctx, &mut app);
+        let out = frame(&ctx, &mut app);
+        assert!(line_on_track(&out, &app, track, visible), "missing guide at zoom {zoom}");
+        if let Some(at) = suppressed {
+            assert!(!line_on_track(&out, &app, track, at), "crowded guide at zoom {zoom}");
+        }
+        let s = app.engine.session();
+        assert_eq!(s.snap_to_grid(23_000), 24_000);
+        if zoom >= 16_000.0 {
+            let row = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1;
+            let bottom = row[1] + s.track(track).unwrap().height.points();
+            let positions: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::LineSegment { points: [a, b], .. } if a.x == b.x && a.y == row[1] && b.y == bottom => Some(a.x),
+                    _ => None,
+                })
+                .collect();
+            assert!((2..=600).contains(&positions.len()), "zoom {zoom}: {} guides", positions.len());
+            assert!(positions.windows(2).all(|pair| pair[1] - pair[0] > 6.0), "zoom {zoom}: crowded guides");
+        }
+    }
+
+    app.run("view.zoom_set", json!({"samples_per_px": 16_000.0})).unwrap();
+    app.run("view.scroll", json!({"to": 100_000})).unwrap();
+    frame(&ctx, &mut app);
+    let on = frame(&ctx, &mut app);
+    assert!(line_on_track(&on, &app, track, 192_000));
+    assert!(!line_on_track(&on, &app, track, 288_000));
+
+    app.run("view.grid_lines", json!({"value": false})).unwrap();
+    let off = frame(&ctx, &mut app);
+    assert!(!line_on_track(&off, &app, track, 192_000));
+    let [x0, _, _, _] = app.edit_layout.timeline;
+    let track_top = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1[1];
+    let ruler_ticks = |out: &FullOutput| {
+        out.shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::LineSegment { points: [a, b], .. } if a.x == b.x && a.x >= x0 && a.y != b.y && a.y < track_top && b.y <= track_top => {
+                    Some([*a, *b])
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ticks = ruler_ticks(&on);
+    assert!(!ticks.is_empty());
+    assert_eq!(ticks, ruler_ticks(&off));
+
+    app.run("markers.add", json!({"at": 250_000, "name": "Grid control"})).unwrap();
+    app.run("view.grid", json!({"format": "clips_markers", "lines": true})).unwrap();
+    let clips_markers = frame(&ctx, &mut app);
+    assert!(line_on_track(&clips_markers, &app, track, 250_000));
+    assert!(!line_on_track(&clips_markers, &app, track, 192_000));
+}
+
 /// Shared frame lines reflect visible children, edited boundaries, scrolling and zoom on every lane.
 #[test]
 fn clips_markers_lines_refresh_across_lanes_and_hidden_open_folders() {
