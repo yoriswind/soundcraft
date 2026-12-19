@@ -1,0 +1,24 @@
+name: SoundCraft 2772 validation
+
+# Run the upstream CI gate on the exact reviewed product tree in this validation branch.
+on:
+  push:
+    branches: [codex/validation-2772-66c48a5a]
+
+permissions:
+  contents: read
+
+# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    # Pin the upstream gate revision selected for this evidence run.
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@9a8686aeff8bde18f1cdca020114ef17cabf57f7
+    with:
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev libasound2-dev
